@@ -488,10 +488,8 @@ async fn test_keeping_dead_pane_launches_program_and_holds_the_pane() -> Result<
             .await?;
         let line = String::from_utf8_lossy(&cmd.stdout).trim().to_string();
         let (pane_pid, command) = line.split_once(' ').unwrap_or((&line, ""));
-        let children = tokio::process::Command::new("ps")
-            .args(["-eo", "ppid=,args="])
-            .output()
-            .await?;
+        let children =
+            tokio::process::Command::new("ps").args(["-eo", "ppid=,args="]).output().await?;
         let children = String::from_utf8_lossy(&children.stdout).into_owned();
         let child_sleeps = children.lines().any(|l| {
             let mut parts = l.trim().splitn(2, ' ');
