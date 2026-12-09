@@ -295,6 +295,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: DIAG runner facts (temporary, #300)
+        run: |
+          set +e
+          tmux -V; sleep --version | head -1
+          readlink -f /bin/sleep /usr/bin/sleep; ls -l /bin/sleep /usr/bin/sleep
+          d=$(mktemp -d); ln -s /bin/sleep "$d/ainb-hangar-daemon"
+          "$d/ainb-hangar-daemon" 30 & p=$!; sleep 1
+          echo "child $p alive?"; kill -0 $p && echo yes || echo no
+          ps -o pid,stat,args -p $p
+          cat /proc/$p/cmdline | tr '\0' ' '; echo
+          wait $p 2>/dev/null; echo "child exit=$?"
+          tmux new-session -d -s diag -c '#{session_name}' 2>&1; tmux display -p -t diag '#{pane_current_path}'; tmux kill-server 2>/dev/null
       # MEASURED, run 32785104108: this job's target tree peaks at 85G and the
       # runner offers 86G free after the image. A ~1G margin, which is why it
       # failed roughly one run in three rather than every time, and why it always
