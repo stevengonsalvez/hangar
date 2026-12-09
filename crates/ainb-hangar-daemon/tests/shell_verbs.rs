@@ -240,15 +240,32 @@ impl World {
         String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
     }
 
+    /// The pane's working directory once tmux has moved it there.
+    ///
+    /// A pane starts in the cwd of the process that started the server, here this
+    /// test binary, and tmux changes it to the `-c` directory a moment after the
+    /// session exists. `pane_current_path` read in that gap names the test's own
+    /// directory, so a loaded runner failed these tests at random. Wait while the
+    /// answer is empty or still that directory; a pane that never moves is
+    /// reported as it is after the wait.
     fn pane_path(&self, name: &str) -> String {
-        let out = self.tmux(&[
-            "display-message",
-            "-p",
-            "-t",
-            &format!("={name}:"),
-            "#{pane_current_path}",
-        ]);
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
+        let ours = std::env::current_dir().map(|dir| dir.display().to_string());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let out = self.tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                &format!("={name}:"),
+                "#{pane_current_path}",
+            ]);
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let unsettled = path.is_empty() || ours.as_ref().is_ok_and(|ours| *ours == path);
+            if !unsettled || std::time::Instant::now() >= deadline {
+                return path;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }
 
