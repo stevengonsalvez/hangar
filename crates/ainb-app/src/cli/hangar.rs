@@ -2574,9 +2574,9 @@ mod prune_tests {
     }
 
     impl OwnedChild {
-        /// Spawn `program` as a long sleeper. `program` decides how prune reads
-        /// it: a path ending in `ainb-hangar-daemon` is a daemon by argv, any
-        /// other name is a stranger.
+        /// Spawn `program` as a long sleeper that prune reads as a stranger. A
+        /// daemon-shaped child comes from [`Self::spawn_daemon_shaped`]: a link
+        /// to `sleep` named `ainb-hangar-daemon` does not work, see there.
         fn spawn(program: &std::path::Path) -> Self {
             Self::spawn_with(program, None)
         }
@@ -2605,7 +2605,10 @@ mod prune_tests {
             let mut command = std::process::Command::new("/bin/sh");
             command
                 .arg0(dir.join("ainb-hangar-daemon"))
-                .args(["-c", "sleep 120"]);
+                // The trailing `:` keeps the shell from exec-optimising a lone
+                // command: bash (macOS) would replace itself with `sleep` and drop
+                // the `argv[0]` set above, dash (ubuntu) would not.
+                .args(["-c", "sleep 120; :"]);
             Self::spawn_command(command)
         }
 
