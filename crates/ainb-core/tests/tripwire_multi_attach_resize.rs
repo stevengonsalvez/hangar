@@ -229,7 +229,7 @@ fn seed_structured_ask(hangar: &FleetHangar, cwd: &Path) {
             hangar.pool(),
             &NewAttention {
                 id: ATTENTION_ID.to_string(),
-                session_id: "provider-multiattach-1".to_string(),
+                session_id: "6f1f5f7e-0000-4000-8000-0000000000d4".to_string(),
                 cwd: cwd.to_string_lossy().into_owned(),
                 workspace_id: None,
                 kind: AttentionKind::AskUserQuestion,
