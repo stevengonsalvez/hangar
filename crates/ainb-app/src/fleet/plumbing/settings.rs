@@ -263,6 +263,17 @@ pub fn restore_transport_marker(ainb_home: &Path, snapshot: Option<&[u8]>) -> Re
             {
                 Ok(())
             }
+            // unlink(2) on a directory is EPERM on macOS (EISDIR elsewhere): a
+            // directory in the marker's place is left as it is, like on Linux.
+            // Only a real directory entry counts: `symlink_metadata` does not
+            // follow a link, so a symlink to a directory whose unlink fails
+            // (a read-only `hooks`) stays an error.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::PermissionDenied
+                    && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) =>
+            {
+                Ok(())
+            }
             Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
         },
     }
@@ -654,6 +665,28 @@ mod tests {
             transport_marker_path(dir_home.path()).is_dir(),
             "left as it is"
         );
+    }
+
+    #[test]
+    fn a_symlink_to_a_directory_is_not_a_directory_marker() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ainb = TempDir::new().unwrap();
+        let target = TempDir::new().unwrap();
+        let path = transport_marker_path(ainb.path());
+        let hooks = path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::os::unix::fs::symlink(target.path(), &path).unwrap();
+        // A read-only `hooks` makes the unlink fail with a permission error.
+        std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = restore_transport_marker(ainb.path(), None);
+        std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Root ignores the mode and removes the link: nothing to prove then.
+        if std::fs::symlink_metadata(&path).is_ok() {
+            assert!(
+                result.is_err(),
+                "a link to a directory is not left as if it were one"
+            );
+        }
     }
 
     #[test]

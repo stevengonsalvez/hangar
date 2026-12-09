@@ -2557,10 +2557,11 @@ mod prune_tests {
 
     /// A child this test spawned, held as a `Child` for its whole life.
     ///
-    /// Signals go THROUGH that handle, never to a raw pid: `Child::kill` is a
-    /// no-op once the child has been reaped, so this cannot signal a pid the
-    /// kernel has since recycled onto somebody else's process. The same handle
-    /// answers `alive`, for the same reason.
+    /// Signals are sent only while this handle still holds an UNREAPED child:
+    /// `Child::kill` is a no-op once the child has been reaped, and the group
+    /// kill in `Drop` is gated on the same check under the same lock, so
+    /// neither can signal a pid the kernel has since recycled onto somebody
+    /// else's process. The same handle answers `alive`, for the same reason.
     ///
     /// The reaper thread is load-bearing: an unreaped child stays a zombie, and
     /// `kill(pid, 0)` succeeds for a zombie, so the bounded exit-wait inside
@@ -2574,9 +2575,9 @@ mod prune_tests {
     }
 
     impl OwnedChild {
-        /// Spawn `program` as a long sleeper. `program` decides how prune reads
-        /// it: a path ending in `ainb-hangar-daemon` is a daemon by argv, any
-        /// other name is a stranger.
+        /// Spawn `program` as a long sleeper that prune reads as a stranger. A
+        /// daemon-shaped child comes from [`Self::spawn_daemon_shaped`]: a link
+        /// to `sleep` named `ainb-hangar-daemon` does not work, see there.
         fn spawn(program: &std::path::Path) -> Self {
             Self::spawn_with(program, None)
         }
@@ -2588,13 +2589,47 @@ mod prune_tests {
             Self::spawn_with(&sleep_binary(), Some(home))
         }
 
+        /// A sleeper that reads as a hangar daemon sidecar to `ps`: `sh` started
+        /// with `argv[0]` set to `<dir>/ainb-hangar-daemon`, so the first token of
+        /// its command line is the sidecar name.
+        ///
+        /// Not a symlink to `sleep`: where `sleep` is the uutils multicall binary
+        /// (ubuntu-26.04 runners) it refuses to run under another name
+        /// ("Requested utility `ainb-hangar-daemon` does not match executable
+        /// name"), the child exits at once and the table shows a zombie, which
+        /// reads as a stranger.
+        ///
+        /// It leads its own process group (see [`Self::spawn_command`]), and
+        /// dropping the handle kills that group, so no `sleep 120` outlives the
+        /// test.
+        fn spawn_daemon_shaped(dir: &std::path::Path) -> Self {
+            use std::os::unix::process::CommandExt;
+            let mut command = std::process::Command::new("/bin/sh");
+            command
+                .arg0(dir.join("ainb-hangar-daemon"))
+                // The trailing `:` keeps the shell from exec-optimising a lone
+                // command: bash (macOS) would replace itself with `sleep` and drop
+                // the `argv[0]` set above, dash (ubuntu) would not.
+                .args(["-c", "sleep 120; :"]);
+            Self::spawn_command(command)
+        }
+
         fn spawn_with(program: &std::path::Path, home: Option<&std::path::Path>) -> Self {
             let mut command = std::process::Command::new(program);
             if let Some(home) = home {
                 command.env("HOME", home);
             }
+            command.arg("120");
+            Self::spawn_command(command)
+        }
+
+        /// The child leads a process group of its own, so [`Drop`] can end it and
+        /// whatever it started with one signal to that group while the child is
+        /// still unreaped.
+        fn spawn_command(mut command: std::process::Command) -> Self {
+            use std::os::unix::process::CommandExt;
             let child = command
-                .arg("120")
+                .process_group(0)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -2629,9 +2664,19 @@ mod prune_tests {
 
     impl Drop for OwnedChild {
         fn drop(&mut self) {
-            // Through the handle, so a child the reaper already collected is
-            // not signalled at all. Never by pid, and never by name.
-            let _ = self.child.lock().expect("stop test child").kill();
+            let mut child = self.child.lock().expect("stop test child");
+            // The group this child leads (`process_group(0)`: its pgid is its
+            // pid), so a `sleep` it started dies with it. Only while the child is
+            // still unreaped: its pid is then still ours, so the group cannot
+            // belong to somebody else. Never by name.
+            if child.try_wait().is_ok_and(|exited| exited.is_none()) {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(i32::try_from(self.pid).expect("a pid fits an i32")),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+            // Through the handle too, so the child is reaped.
+            let _ = child.kill();
         }
     }
 
@@ -2641,15 +2686,6 @@ mod prune_tests {
             .map(std::path::PathBuf::from)
             .find(|p| p.exists())
             .expect("a sleep binary")
-    }
-
-    /// A `sleep` reachable under the name a hangar daemon sidecar carries, so a
-    /// child of ours reads as a daemon to `holder_is_live_daemon` without
-    /// anybody's real daemon being involved.
-    fn daemon_shaped_sleep(dir: &std::path::Path) -> std::path::PathBuf {
-        let link = dir.join("ainb-hangar-daemon");
-        std::os::unix::fs::symlink(sleep_binary(), &link).expect("symlink daemon-shaped sleep");
-        link
     }
 
     /// A hangar home of the shape a `HOME=$(mktemp -d)` run leaves behind.
@@ -2726,7 +2762,7 @@ mod prune_tests {
     #[test]
     fn prune_leaves_a_live_daemon_its_home_recorded_alone() {
         let root = tempfile::tempdir().expect("tempdir");
-        let daemon = OwnedChild::spawn(&daemon_shaped_sleep(root.path()));
+        let daemon = OwnedChild::spawn_daemon_shaped(root.path());
         let home = fabricate_home(root.path(), Some(&format!("{}\n", daemon.pid)));
         record_lock_owner(&home, daemon.pid);
 
@@ -2760,7 +2796,7 @@ mod prune_tests {
     #[test]
     fn prune_keeps_a_home_a_live_daemon_claimed_with_the_lock_alone() {
         let root = tempfile::tempdir().expect("tempdir");
-        let daemon = OwnedChild::spawn(&daemon_shaped_sleep(root.path()));
+        let daemon = OwnedChild::spawn_daemon_shaped(root.path());
         let home = fabricate_home(root.path(), None);
         record_lock_owner(&home, daemon.pid);
 
@@ -2786,7 +2822,7 @@ mod prune_tests {
     #[test]
     fn prune_never_signals_a_daemon_the_ownership_lock_does_not_name() {
         let root = tempfile::tempdir().expect("tempdir");
-        let daemon = OwnedChild::spawn(&daemon_shaped_sleep(root.path()));
+        let daemon = OwnedChild::spawn_daemon_shaped(root.path());
         let home = fabricate_home(root.path(), Some(&format!("{}\n", daemon.pid)));
 
         for apply in [false, true] {
@@ -3604,7 +3640,7 @@ mod prune_tests {
     #[test]
     fn a_live_recorded_owner_outranks_the_age_gate() {
         let root = tempfile::tempdir().expect("tempdir");
-        let daemon = OwnedChild::spawn(&daemon_shaped_sleep(root.path()));
+        let daemon = OwnedChild::spawn_daemon_shaped(root.path());
         let home = fabricate_home(root.path(), None);
         record_lock_owner(&home, daemon.pid);
 
@@ -3676,7 +3712,7 @@ mod prune_tests {
         let removable_root = tempfile::tempdir().expect("tempdir");
         let removable = fabricate_home(removable_root.path(), None);
         let live_root = tempfile::tempdir().expect("tempdir");
-        let daemon = OwnedChild::spawn(&daemon_shaped_sleep(live_root.path()));
+        let daemon = OwnedChild::spawn_daemon_shaped(live_root.path());
         let owned = fabricate_home(live_root.path(), None);
         record_lock_owner(&owned, daemon.pid);
         let recent_root = tempfile::tempdir().expect("tempdir");

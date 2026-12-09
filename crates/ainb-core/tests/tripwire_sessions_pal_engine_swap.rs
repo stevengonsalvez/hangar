@@ -209,7 +209,8 @@ fn init_git_repo(dir: &Path) {
 ///
 /// The registry is read from `$HOME/.agents-in-a-box/config/config.toml` by the
 /// daemon, which here is this test process, so `HOME` is set for the process
-/// and not only for the TUI child.
+/// and not only for the TUI child. The test copies it to
+/// `$AINB_HANGAR_HOME/config/config.toml`, which wins once that is set.
 fn seed_isolated_home(home: &Path) {
     let base = home.join(".agents-in-a-box");
     let cfg = base.join("config");
@@ -296,7 +297,8 @@ fn the_engine_picker_reads_the_registry_and_a_swap_keeps_the_channel() {
         .expect("home tempdir");
     let home = home_tmp.path();
     seed_isolated_home(home);
-    // The DAEMON reads `[acp.adapters]` from `$HOME`, and the daemon here is
+    // The DAEMON reads `[acp.adapters]` from `$AINB_HANGAR_HOME` when that is
+    // set (seeded below) and from `$HOME` otherwise, and the daemon here is
     // this process. Held for the whole test: a registry read after the guard
     // drops would answer with the developer's own adapters.
     let _home_guard = EnvGuard::set("HOME", home);
@@ -308,6 +310,16 @@ fn the_engine_picker_reads_the_registry_and_a_swap_keeps_the_channel() {
         r#"{"agents":[],"hook_script":"","prompt_dismissed":true}"#,
     )
     .expect("dismiss the notification prompt in the daemon home");
+    // The daemon reads `[acp.adapters]` from `$AINB_HANGAR_HOME/config/config.toml`
+    // once that is set, not from `$HOME/.agents-in-a-box`: seed the registry
+    // where it is read, or the picker never sees the invented adapter.
+    let hangar_config = hangar_home.join("config");
+    fs::create_dir_all(&hangar_config).expect("create the hangar config dir");
+    fs::copy(
+        home.join(".agents-in-a-box/config/config.toml"),
+        hangar_config.join("config.toml"),
+    )
+    .expect("seed the invented adapter where the daemon reads it");
     let _hangar_home_guard = EnvGuard::set("AINB_HANGAR_HOME", &hangar_home);
     let hangar = FleetHangar::start(&hangar_home);
 

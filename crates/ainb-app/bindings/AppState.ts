@@ -4252,6 +4252,11 @@ export type SessionFleetMetadata = {
 /**
  *  Store for durable session labels.
  *  Maps tmux session name to a human-provided label, independent from Git.
+ * 
+ *  The file has several writers: the terminal's label popup, the desktop
+ *  window's rename and `ainb label`, each in its own process. So there is no
+ *  whole-store save: [`Self::set_label`] is the one write, and it changes one
+ *  label on the file as it stands, under the lock [`Self::load`] reads under.
  */
 export type SessionLabelStore = { [key in string]: string };
 

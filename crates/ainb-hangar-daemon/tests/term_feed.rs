@@ -306,7 +306,7 @@ async fn a_real_pause_is_continued_and_reseeded_with_no_wrong_row() {
     tokio::time::sleep(Duration::from_millis(3500)).await;
     drop(stall);
 
-    next_matching(&mut rx, Duration::from_secs(10), |e| {
+    next_matching(&mut rx, Duration::from_secs(30), |e| {
         matches!(
             e,
             FeedEvent::Gap {
@@ -316,20 +316,37 @@ async fn a_real_pause_is_continued_and_reseeded_with_no_wrong_row() {
         )
     })
     .await;
-    next_matching(&mut rx, Duration::from_secs(10), |e| {
+    next_matching(&mut rx, Duration::from_secs(30), |e| {
         matches!(e, FeedEvent::Seeded { epoch: 2, .. })
     })
     .await;
     wait_for_row(&tmux, &session, "FLOOD-DONE");
     let expected = wait_quiet(&tmux, &session);
     assert!(expected.iter().any(|r| r == "FLOOD-DONE"), "{expected:?}");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let got = rows_of(&handle);
     let expected = trimmed(expected);
+    // The feed applies the flood it was paused over some time after tmux has
+    // finished printing it: let it catch up before judging its rows.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut got = rows_of(&handle);
+    while got != expected && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        got = rows_of(&handle);
+    }
+    // Same number of rows first: the zip below stops at the shorter list, so a
+    // feed that dropped trailing rows would otherwise count no wrong row.
+    assert_eq!(
+        got.len(),
+        expected.len(),
+        "the feed has a different number of rows than the pane after the re-seed:\n got {got:?}\n want {expected:?}"
+    );
     let wrong = got.iter().zip(expected.iter()).filter(|(a, b)| a != b).count();
     assert_eq!(
         wrong, 0,
         "rows wrong after the re-seed:\n got {got:?}\n want {expected:?}"
+    );
+    assert_eq!(
+        got, expected,
+        "the feed's rows differ from the pane's after the re-seed"
     );
     let commands = handle.commands();
     let continues = commands.iter().filter(|c| c.ends_with(":continue\"")).count();

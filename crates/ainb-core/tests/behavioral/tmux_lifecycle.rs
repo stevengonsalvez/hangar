@@ -467,21 +467,47 @@ async fn test_keeping_dead_pane_launches_program_and_holds_the_pane() -> Result<
     );
 
     // The program is what is running, not the holder shell it was respawned over.
-    let cmd = tokio::process::Command::new("tmux")
-        .args([
-            "list-panes",
-            "-t",
-            &format!("={live}:"),
-            "-F",
-            "#{pane_current_command}",
-        ])
-        .output()
-        .await?;
-    assert!(
-        String::from_utf8_lossy(&cmd.stdout).contains("sleep"),
-        "the program must be running, got: {:?}",
-        String::from_utf8_lossy(&cmd.stdout)
-    );
+    // tmux starts it as `sh -c "sleep 30"`. Some shells exec a lone command, so
+    // the pane's command is `sleep`; others (and a multicall `sleep` that
+    // reports another name) keep the shell in front, so the pane says `sh`
+    // while `sleep 30` runs as its child. Either way the program is running:
+    // accept the pane's command, or a `sleep 30` child of the pane's process.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut seen = String::new();
+    let mut running = false;
+    while std::time::Instant::now() < deadline && !running {
+        let cmd = tokio::process::Command::new("tmux")
+            .args([
+                "list-panes",
+                "-t",
+                &format!("={live}:"),
+                "-F",
+                "#{pane_pid} #{pane_current_command}",
+            ])
+            .output()
+            .await?;
+        let line = String::from_utf8_lossy(&cmd.stdout).trim().to_string();
+        let (pane_pid, command) = line.split_once(' ').unwrap_or((&line, ""));
+        let children =
+            tokio::process::Command::new("ps").args(["-eo", "ppid=,args="]).output().await?;
+        let children = String::from_utf8_lossy(&children.stdout).into_owned();
+        let pane_children: Vec<&str> = children
+            .lines()
+            .filter(|l| l.trim().split(' ').next() == Some(pane_pid))
+            .collect();
+        let child_sleeps = pane_children.iter().any(|l| {
+            l.trim()
+                .splitn(2, ' ')
+                .nth(1)
+                .is_some_and(|args| args.trim().ends_with("sleep 30"))
+        });
+        running = command.contains("sleep") || child_sleeps;
+        seen = format!("pane {line:?}, children of the pane process: {pane_children:?}");
+        if !running {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+    assert!(running, "the program must be running, got: {seen}");
 
     cleanup_tmux_session(&live);
     Ok(())
