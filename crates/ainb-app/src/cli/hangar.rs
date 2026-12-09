@@ -2598,8 +2598,9 @@ mod prune_tests {
         /// name"), the child exits at once and the table shows a zombie, which
         /// reads as a stranger.
         ///
-        /// Killing the handle stops the `sh`; its `sleep 120` child is left to run
-        /// out, which the argument bounds at two minutes.
+        /// It leads its own process group (see [`Self::spawn_command`]), and
+        /// dropping the handle kills that group, so no `sleep 120` outlives the
+        /// test.
         fn spawn_daemon_shaped(dir: &std::path::Path) -> Self {
             use std::os::unix::process::CommandExt;
             let mut command = std::process::Command::new("/bin/sh");
@@ -2621,8 +2622,13 @@ mod prune_tests {
             Self::spawn_command(command)
         }
 
+        /// The child leads a process group of its own, so [`Drop`] can end it and
+        /// whatever it started with one signal to that group, never to a pid
+        /// that is not ours.
         fn spawn_command(mut command: std::process::Command) -> Self {
+            use std::os::unix::process::CommandExt;
             let child = command
+                .process_group(0)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -2657,8 +2663,15 @@ mod prune_tests {
 
     impl Drop for OwnedChild {
         fn drop(&mut self) {
-            // Through the handle, so a child the reaper already collected is
-            // not signalled at all. Never by pid, and never by name.
+            // The group this child leads (`process_group(0)`: its pgid is its
+            // pid), so a `sleep` it started dies with it. Never by name. The
+            // group is gone, and the call is a no-op, once nothing is left in it.
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(i32::try_from(self.pid).expect("a pid fits an i32")),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+            // Through the handle too, so the child is reaped even if its group
+            // was already empty.
             let _ = self.child.lock().expect("stop test child").kill();
         }
     }
