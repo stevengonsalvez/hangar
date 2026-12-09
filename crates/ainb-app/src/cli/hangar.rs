@@ -2557,10 +2557,11 @@ mod prune_tests {
 
     /// A child this test spawned, held as a `Child` for its whole life.
     ///
-    /// Signals go THROUGH that handle, never to a raw pid: `Child::kill` is a
-    /// no-op once the child has been reaped, so this cannot signal a pid the
-    /// kernel has since recycled onto somebody else's process. The same handle
-    /// answers `alive`, for the same reason.
+    /// Signals are sent only while this handle still holds an UNREAPED child:
+    /// `Child::kill` is a no-op once the child has been reaped, and the group
+    /// kill in `Drop` is gated on the same check under the same lock, so
+    /// neither can signal a pid the kernel has since recycled onto somebody
+    /// else's process. The same handle answers `alive`, for the same reason.
     ///
     /// The reaper thread is load-bearing: an unreaped child stays a zombie, and
     /// `kill(pid, 0)` succeeds for a zombie, so the bounded exit-wait inside
@@ -2623,8 +2624,8 @@ mod prune_tests {
         }
 
         /// The child leads a process group of its own, so [`Drop`] can end it and
-        /// whatever it started with one signal to that group, never to a pid
-        /// that is not ours.
+        /// whatever it started with one signal to that group while the child is
+        /// still unreaped.
         fn spawn_command(mut command: std::process::Command) -> Self {
             use std::os::unix::process::CommandExt;
             let child = command
@@ -2663,16 +2664,19 @@ mod prune_tests {
 
     impl Drop for OwnedChild {
         fn drop(&mut self) {
+            let mut child = self.child.lock().expect("stop test child");
             // The group this child leads (`process_group(0)`: its pgid is its
-            // pid), so a `sleep` it started dies with it. Never by name. The
-            // group is gone, and the call is a no-op, once nothing is left in it.
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(i32::try_from(self.pid).expect("a pid fits an i32")),
-                nix::sys::signal::Signal::SIGKILL,
-            );
-            // Through the handle too, so the child is reaped even if its group
-            // was already empty.
-            let _ = self.child.lock().expect("stop test child").kill();
+            // pid), so a `sleep` it started dies with it. Only while the child is
+            // still unreaped: its pid is then still ours, so the group cannot
+            // belong to somebody else. Never by name.
+            if child.try_wait().is_ok_and(|exited| exited.is_none()) {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(i32::try_from(self.pid).expect("a pid fits an i32")),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+            // Through the handle too, so the child is reaped.
+            let _ = child.kill();
         }
     }
 
