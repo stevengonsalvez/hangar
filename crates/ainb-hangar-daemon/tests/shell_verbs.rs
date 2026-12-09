@@ -240,16 +240,15 @@ impl World {
         String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
     }
 
-    /// The pane's working directory once tmux has moved it there.
+    /// The pane's working directory once it is `expected`.
     ///
-    /// A pane starts in the cwd of the process that started the server, here this
-    /// test binary, and tmux changes it to the `-c` directory a moment after the
-    /// session exists. `pane_current_path` read in that gap names the test's own
-    /// directory, so a loaded runner failed these tests at random. Wait while the
-    /// answer is empty or still that directory; a pane that never moves is
-    /// reported as it is after the wait.
-    fn pane_path(&self, name: &str) -> String {
-        let ours = std::env::current_dir().map(|dir| dir.display().to_string());
+    /// A pane starts in the cwd of the process that started the server and tmux
+    /// changes it to the `-c` directory a moment after the session exists, so a
+    /// read in that gap names the wrong directory and failed these tests at
+    /// random on a loaded runner. Wait for the path the caller expects; a pane
+    /// that never gets there is reported as it is after the wait, with the
+    /// expectation that was not met on stderr.
+    fn pane_path(&self, name: &str, expected: &str) -> String {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let out = self.tmux(&[
@@ -260,8 +259,11 @@ impl World {
                 "#{pane_current_path}",
             ]);
             let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let unsettled = path.is_empty() || ours.as_ref().is_ok_and(|ours| *ours == path);
-            if !unsettled || std::time::Instant::now() >= deadline {
+            if path == expected {
+                return path;
+            }
+            if std::time::Instant::now() >= deadline {
+                eprintln!("pane_path: {name} still at {path:?} after 10s, wanted {expected:?}");
                 return path;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -305,7 +307,11 @@ async fn a_shell_opens_in_the_requested_worktree() {
     assert!(name.starts_with("ainb-dsh-"), "{name}");
     assert_eq!(response["result"]["worktree_path"], tree.as_str());
     assert!(world.alive(&name));
-    assert_eq!(world.pane_path(&name), tree, "the shell starts in the tree");
+    assert_eq!(
+        world.pane_path(&name, &tree),
+        tree,
+        "the shell starts in the tree"
+    );
 }
 
 #[tokio::test]
@@ -324,7 +330,7 @@ async fn a_shell_opens_in_a_registered_repository_top() {
         .as_str()
         .unwrap_or_else(|| panic!("a shell was made: {response}"))
         .to_string();
-    assert_eq!(world.pane_path(&name), repo);
+    assert_eq!(world.pane_path(&name, &repo), repo);
 }
 
 /// tmux reads `-c` as a format. A registered folder whose name holds one is
@@ -350,7 +356,7 @@ async fn a_folder_name_that_reads_as_a_tmux_format_is_taken_literally() {
         .to_string();
     assert_eq!(response["result"]["worktree_path"], odd.as_str());
     assert_eq!(
-        world.pane_path(&name),
+        world.pane_path(&name, &odd),
         odd,
         "the literal folder, not a format"
     );
@@ -1010,7 +1016,7 @@ async fn a_taken_shell_name_is_retried_with_a_fresh_one() {
     );
     assert!(world.alive("ainb-dsh-aaaaaaaa"));
     assert_eq!(
-        world.pane_path("ainb-dsh-aaaaaaaa"),
+        world.pane_path("ainb-dsh-aaaaaaaa", &canonical(world.home.path())),
         canonical(world.home.path())
     );
 }
@@ -1039,7 +1045,7 @@ async fn an_odd_folder_name_opens_lists_and_replays_as_itself() {
     let name = shell_name(&first);
     assert_eq!(first["result"]["worktree_path"], odd.as_str());
     assert_eq!(
-        world.pane_path(&name),
+        world.pane_path(&name, &odd),
         odd,
         "not the sibling without the `;`"
     );
