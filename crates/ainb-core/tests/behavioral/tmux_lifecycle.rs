@@ -467,20 +467,30 @@ async fn test_keeping_dead_pane_launches_program_and_holds_the_pane() -> Result<
     );
 
     // The program is what is running, not the holder shell it was respawned over.
-    let cmd = tokio::process::Command::new("tmux")
-        .args([
-            "list-panes",
-            "-t",
-            &format!("={live}:"),
-            "-F",
-            "#{pane_current_command}",
-        ])
-        .output()
-        .await?;
+    // The pane shows that shell until tmux has started the program, so a read
+    // straight after `start` can still say `sh`: poll before judging.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut running = String::new();
+    while std::time::Instant::now() < deadline {
+        let cmd = tokio::process::Command::new("tmux")
+            .args([
+                "list-panes",
+                "-t",
+                &format!("={live}:"),
+                "-F",
+                "#{pane_current_command}",
+            ])
+            .output()
+            .await?;
+        running = String::from_utf8_lossy(&cmd.stdout).into_owned();
+        if running.contains("sleep") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     assert!(
-        String::from_utf8_lossy(&cmd.stdout).contains("sleep"),
-        "the program must be running, got: {:?}",
-        String::from_utf8_lossy(&cmd.stdout)
+        running.contains("sleep"),
+        "the program must be running, got: {running:?}"
     );
 
     cleanup_tmux_session(&live);
