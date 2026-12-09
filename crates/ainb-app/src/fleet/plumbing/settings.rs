@@ -263,6 +263,9 @@ pub fn restore_transport_marker(ainb_home: &Path, snapshot: Option<&[u8]>) -> Re
             {
                 Ok(())
             }
+            // unlink(2) on a directory is EPERM on macOS (EISDIR elsewhere): a
+            // directory in the marker's place is left as it is, like on Linux.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && path.is_dir() => Ok(()),
             Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
         },
     }
