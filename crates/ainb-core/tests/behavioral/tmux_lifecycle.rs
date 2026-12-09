@@ -491,13 +491,18 @@ async fn test_keeping_dead_pane_launches_program_and_holds_the_pane() -> Result<
         let children =
             tokio::process::Command::new("ps").args(["-eo", "ppid=,args="]).output().await?;
         let children = String::from_utf8_lossy(&children.stdout).into_owned();
-        let child_sleeps = children.lines().any(|l| {
-            let mut parts = l.trim().splitn(2, ' ');
-            parts.next() == Some(pane_pid)
-                && parts.next().is_some_and(|args| args.trim().ends_with("sleep 30"))
+        let pane_children: Vec<&str> = children
+            .lines()
+            .filter(|l| l.trim().split(' ').next() == Some(pane_pid))
+            .collect();
+        let child_sleeps = pane_children.iter().any(|l| {
+            l.trim()
+                .splitn(2, ' ')
+                .nth(1)
+                .is_some_and(|args| args.trim().ends_with("sleep 30"))
         });
         running = command.contains("sleep") || child_sleeps;
-        seen = format!("pane {line:?}, children of the pane process: {children}");
+        seen = format!("pane {line:?}, children of the pane process: {pane_children:?}");
         if !running {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
