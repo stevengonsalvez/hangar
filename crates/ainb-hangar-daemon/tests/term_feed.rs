@@ -556,9 +556,11 @@ async fn the_held_grapheme_is_flushed_on_idle() {
     })
     .await;
     // Let the shell print its prompt first: keys typed before it is up echo
-    // ahead of the prompt, and the row then ends in `$` instead of `abc`.
+    // ahead of the prompt, and the row then ends in the prompt and not in the
+    // typed text. Read the pane through tmux, so the wait neither depends on
+    // which prompt glyph the shell uses nor flushes the emulator under test.
     let prompt_deadline = Instant::now() + Duration::from_secs(10);
-    while !rows_of(&handle).iter().any(|r| r.trim_end().ends_with('$')) {
+    while !tmux.capture(&session).iter().any(|r| !r.trim().is_empty()) {
         assert!(
             Instant::now() < prompt_deadline,
             "the shell never printed a prompt"
