@@ -46,6 +46,9 @@ mod fleet_hangar;
 use fleet_hangar::{EnvGuard, FleetHangar};
 
 const ATTENTION_ID: &str = "att-multiattach-1";
+/// The registry id of the seeded session: the id the ask row must carry, since
+/// an answer goes to the session whose id is the hook's, exactly.
+const SESSION_ID: &str = "6f1f5f7e-0000-4000-8000-0000000000d4";
 
 /// Redirect every tmux call this process makes onto a private socket dir.
 ///
@@ -205,7 +208,7 @@ fn seed_session_registry(home: &Path, tmux_name: &str, worktree: &Path) {
     let entry = json!({
         "sessions": {
             tmux_name: {
-                "session_id": "6f1f5f7e-0000-4000-8000-0000000000d4",
+                "session_id": SESSION_ID,
                 "tmux_session_name": tmux_name,
                 "worktree_path": worktree,
                 "workspace_name": "multiattach",
@@ -229,7 +232,7 @@ fn seed_structured_ask(hangar: &FleetHangar, cwd: &Path) {
             hangar.pool(),
             &NewAttention {
                 id: ATTENTION_ID.to_string(),
-                session_id: "6f1f5f7e-0000-4000-8000-0000000000d4".to_string(),
+                session_id: SESSION_ID.to_string(),
                 cwd: cwd.to_string_lossy().into_owned(),
                 workspace_id: None,
                 kind: AttentionKind::AskUserQuestion,
