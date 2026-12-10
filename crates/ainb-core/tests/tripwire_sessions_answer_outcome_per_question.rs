@@ -446,17 +446,36 @@ fn a_failed_answer_stays_on_its_own_question_across_a_navigation() {
         send_key(&tui_tmux, key);
         thread::sleep(Duration::from_millis(60));
     }
+    // An answer goes to the session whose id is the hook's, exactly (#132: a
+    // shared cwd is no longer a way to find an agent), so the refusal this test
+    // is about needs that session to be gone when the answer is sent: the
+    // question is still on screen, its agent is not.
+    let gone = Command::new("tmux")
+        .args(["kill-session", "-t", &format!("={shared_a}")])
+        .status()
+        .expect("run tmux kill-session");
+    assert!(gone.success(), "the question's own session did not end");
+    // The question and the typed draft must still be on screen when Enter is
+    // pressed, or the refusal below would be about a different state.
+    let still_asked = poll(&tui_tmux, Instant::now() + Duration::from_secs(10), |c| {
+        c.contains(AMBIGUOUS_QUESTION) && c.contains("data-dir")
+    });
+    assert!(
+        still_asked.is_some(),
+        "the question or the draft left the screen when its session ended:\n{}",
+        capture_pane(&tui_tmux)
+    );
     send_key(&tui_tmux, "Enter");
 
     // The send is refused, and the pane says so against the question it failed
-    // on. Two live sessions share this cwd, so typing the answer into either
-    // pane would be a guess.
+    // on: no live session owns the hook's id, and its sibling in the same cwd
+    // is not a stand-in for it.
     let failed = poll(&tui_tmux, Instant::now() + Duration::from_secs(30), |c| {
         c.contains("not answered")
     });
     assert!(
         failed.is_some(),
-        "an ambiguous target must report a refusal, not a spinner:\n{}",
+        "an answer to a gone session must report a refusal, not a spinner:\n{}",
         capture_pane(&tui_tmux)
     );
 

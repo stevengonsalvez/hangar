@@ -555,6 +555,18 @@ async fn the_held_grapheme_is_flushed_on_idle() {
         matches!(e, FeedEvent::Seeded { epoch: 1, .. })
     })
     .await;
+    // Let the shell print its prompt first: keys typed before it is up echo
+    // ahead of the prompt, and the row then ends in the prompt and not in the
+    // typed text. Read the pane through tmux, so the wait neither depends on
+    // which prompt glyph the shell uses nor flushes the emulator under test.
+    let prompt_deadline = Instant::now() + Duration::from_secs(10);
+    while !tmux.capture(&session).iter().any(|r| !r.trim().is_empty()) {
+        assert!(
+            Instant::now() < prompt_deadline,
+            "the shell never printed a prompt"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     // Typed text echoes back; the emulator holds its last cluster until the
     // feed goes idle.
     tmux.cmd(&["send-keys", "-t", &session, "-l", "abc"]);
