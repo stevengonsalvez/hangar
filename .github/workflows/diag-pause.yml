@@ -1,6 +1,6 @@
 name: diag-pause
 # Diagnostic only, never merged: why term_feed's pause test never sees the Gap
-# event on macOS (hangar#309). Round 2: run tmux with -vv and read its own log.
+# event on macOS (hangar#309). Round 3: run tmux with -vv, tighter filter on its own log.
 on:
   push:
     branches: [stevengonsalvez/ci-diag-pause]
@@ -23,12 +23,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/wrap" "$RUNNER_TEMP/tlogs"
           printf '#!/bin/sh\ncd "%s"\nexec "%s" -vv "$@"\n' "$RUNNER_TEMP/tlogs" "$REAL" > "$RUNNER_TEMP/wrap/tmux"
           chmod +x "$RUNNER_TEMP/wrap/tmux"
-          for i in 1 2 3 4 5 6; do
+          for i in 1 2 3 4 5 6 7 8; do
             rm -f "$RUNNER_TEMP"/tlogs/* "$RUNNER_TEMP/diag.log"
             PATH="$RUNNER_TEMP/wrap:$PATH" DIAGLOG="$RUNNER_TEMP/diag.log" cargo test -p ainb-hangar-daemon --all-features --test term_feed a_real_pause 2>&1 | grep -E 'test result|no matching' || true
             echo "== run $i: raw control lines the feed read"
             grep -E '%pause|%continue' "$RUNNER_TEMP/diag.log" | cut -c1-90 | head -5
             echo "-- tmux server log: age, pause, deferred"
-            cat "$RUNNER_TEMP"/tlogs/tmux-server-*.log 2>/dev/null | grep -aE 'behind|deferring|pause|discard' | cut -c1-170 | head -12
+            cat "$RUNNER_TEMP"/tlogs/tmux-server-*.log 2>/dev/null | grep -aE 'is [0-9]+ behind|deferring notification|control_check_age|control_discard|control_pause|%pause' | cut -c1-170 | awk 'NR<=8' 
             echo "-- tmux server log lines: $(cat "$RUNNER_TEMP"/tlogs/tmux-server-*.log 2>/dev/null | wc -l)"
           done
