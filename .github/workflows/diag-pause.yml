@@ -1,6 +1,6 @@
 name: diag-pause
 # Diagnostic only, never merged: why term_feed's pause test never sees the Gap
-# event on macOS (hangar#309).
+# event on macOS (hangar#309). Round 2: run tmux with -vv and read its own log.
 on:
   push:
     branches: [stevengonsalvez/ci-diag-pause]
@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   macos:
-    name: pause test on macOS
+    name: pause test on macOS, tmux -vv
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -16,11 +16,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
       - run: brew install tmux && tmux -V
-      - name: Run the pause test eight times with the control stream logged
+      - name: Run the pause test with tmux -vv, show tmux's own view
         run: |
           cargo test -p ainb-hangar-daemon --all-features --test term_feed --no-run
-          for i in 1 2 3 4 5 6 7 8; do
-            rm -f "$RUNNER_TEMP/diag.log"
-            DIAGLOG="$RUNNER_TEMP/diag.log" cargo test -p ainb-hangar-daemon --all-features --test term_feed a_real_pause 2>&1 | grep -E 'test result|no matching' || true
-            echo "== run $i"; sed -E 's/(RAW t=[0-9]+ was_in_block=[a-z]+ ev=[0-9]+ ).*(%[a-z]+ [0-9 %]*).*/\1\2/' "$RUNNER_TEMP/diag.log" 2>/dev/null | cut -c1-110 | tail -30
+          REAL=$(command -v tmux)
+          mkdir -p "$RUNNER_TEMP/wrap" "$RUNNER_TEMP/tlogs"
+          printf '#!/bin/sh\ncd "%s"\nexec "%s" -vv "$@"\n' "$RUNNER_TEMP/tlogs" "$REAL" > "$RUNNER_TEMP/wrap/tmux"
+          chmod +x "$RUNNER_TEMP/wrap/tmux"
+          for i in 1 2 3 4 5 6; do
+            rm -f "$RUNNER_TEMP"/tlogs/* "$RUNNER_TEMP/diag.log"
+            PATH="$RUNNER_TEMP/wrap:$PATH" DIAGLOG="$RUNNER_TEMP/diag.log" cargo test -p ainb-hangar-daemon --all-features --test term_feed a_real_pause 2>&1 | grep -E 'test result|no matching' || true
+            echo "== run $i: raw control lines the feed read"
+            grep -E '%pause|%continue' "$RUNNER_TEMP/diag.log" | cut -c1-90 | head -5
+            echo "-- tmux server log: age, pause, deferred"
+            cat "$RUNNER_TEMP"/tlogs/tmux-server-*.log 2>/dev/null | grep -aE 'behind|deferring|pause|discard' | cut -c1-170 | head -12
+            echo "-- tmux server log lines: $(cat "$RUNNER_TEMP"/tlogs/tmux-server-*.log 2>/dev/null | wc -l)"
           done
