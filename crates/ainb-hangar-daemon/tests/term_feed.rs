@@ -138,6 +138,13 @@ fn config(tmux: &Tmux, session: &str) -> FeedConfig {
     cfg
 }
 
+fn dlog(m: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var("DIAGLOG").unwrap_or_default()) {
+        let _ = writeln!(f, "{m}");
+    }
+}
+
 async fn next_matching(
     rx: &mut broadcast::Receiver<FeedEvent>,
     timeout: Duration,
@@ -148,9 +155,14 @@ async fn next_matching(
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(!left.is_zero(), "no matching feed event within {timeout:?}");
         match tokio::time::timeout(left, rx.recv()).await {
-            Ok(Ok(event)) if pred(&event) => return event,
+            Ok(Ok(event)) if pred(&event) => {
+                dlog(&format!("matched after {:?}: {:.80}", timeout - left, format!("{event:?}")));
+                return event;
+            }
             Ok(Ok(_)) => {}
-            Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
+            Ok(Err(broadcast::error::RecvError::Lagged(n))) => {
+                dlog(&format!("lagged {n} at {:?}", timeout - left));
+            }
             Ok(Err(broadcast::error::RecvError::Closed)) => panic!("feed closed its channel"),
             Err(_) => panic!("no matching feed event within {timeout:?}"),
         }

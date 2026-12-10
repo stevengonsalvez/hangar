@@ -738,6 +738,12 @@ impl Actor {
                         rest = tail;
                         let was_in_block = at.parser.in_block();
                         let events = at.parser.feed(line);
+                        if line.starts_with(b"%pause") || line.starts_with(b"%continue") || line.starts_with(b"%begin") || line.starts_with(b"%end") || line.starts_with(b"%error") || line.windows(6).any(|w| w == b"%pause") {
+                            use std::io::Write;
+                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var("DIAGLOG").unwrap_or_default()) {
+                                let _ = writeln!(f, "RAW t={} was_in_block={was_in_block} ev={} {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() % 100000), events.len(), String::from_utf8_lossy(&line[..line.len().min(60)]));
+                            }
+                        }
                         let in_block = at.parser.in_block();
                         if !was_in_block && in_block {
                             at.block_lines = 0;
